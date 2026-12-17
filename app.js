@@ -6,6 +6,11 @@
   const counters = { '100': 0, '50': 0, miss: 0, sliderBreaks: 0 };
   const keyCounts = { k1: 0, k2: 0, m1: 0, m2: 0 };
   const keyStates = { k1: false, k2: false, m1: false, m2: false };
+  // Continuous stream: one row per websocket packet (main + precise), see README.
+  const STREAM_COLS = ['w','src','pt','mt','combo','maxCombo','h300','h100','h50','h0','sb','keys','n_m1','n_m2','n_k1','n_k2','hitErrs','playing'];
+  const samples = [];
+  const MAX_SAMPLES = 1000000;
+  const KEY_BITS = { m1: 1, m2: 2, k1: 4, k2: 8 };
   let beatmapObjects = [];
   let mapId = null, lastJudged = 0, latestPrecise = null, latestMain = null, lastCombo = null, hitErrorCursor = 0, preciseNeedsBaseline = true;
   let wsMain = null, wsPrecise = null;
@@ -54,7 +59,7 @@
     const id = data.beatmap?.checksum || data.beatmap?.id || 'unknown';
     if (id === mapId) return;
     mapId = id;
-    events.length = 0; lastJudged = 0;
+    events.length = 0; samples.length = 0; lastJudged = 0;
     latestMain = data;
     lastCombo = Number.isFinite(Number(data.play?.combo?.current)) ? Number(data.play.combo.current) : null;
     for (const k of Object.keys(counters)) counters[k] = 0;
@@ -111,9 +116,45 @@
     });
     render();
   }
+  const num = (v) => (Number.isFinite(Number(v)) && v !== null && v !== undefined && v !== '') ? Number(v) : '';
+  function pushSample(src, data) {
+    // w: wall clock (performance.now, ms) - same for both sockets, lets us align them.
+    // pt: precise socket currentTime; mt: main socket beatmap.time.live (both tosu ms).
+    // Values not carried by a packet come from the latest packet of the other socket.
+    const m = latestMain, p = latestPrecise;
+    const hits = m?.play?.hits || {};
+    let keys = 0;
+    for (const k of ['m1','m2','k1','k2']) if (p?.keys?.[k]?.isPressed) keys |= KEY_BITS[k];
+    if (samples.length >= MAX_SAMPLES) samples.shift();
+    samples.push([
+      Math.round(performance.now()*10)/10, src,
+      num(p?.currentTime), num(m?.beatmap?.time?.live),
+      num(m?.play?.combo?.current), num(m?.play?.combo?.max),
+      num(hits['300']), num(hits['100']), num(hits['50']), num(hits['0']), num(hits.sliderBreaks),
+      keys,
+      num(p?.keys?.m1?.count), num(p?.keys?.m2?.count), num(p?.keys?.k1?.count), num(p?.keys?.k2?.count),
+      Array.isArray(m?.play?.hitErrorArray) ? m.play.hitErrorArray.length : '',
+      m?.state?.name ?? ''
+    ]);
+    $('scount').textContent = samples.length+' samples';
+    $('dlstream').disabled = false;
+  }
+  function streamCsv() {
+    return STREAM_COLS.join(',')+'\n'+samples.map(r=>r.join(',')).join('\n')+'\n';
+  }
+  function download(name, text, mime) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], {type: mime}));
+    a.download = name; document.body.append(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(a.href), 5000);
+  }
+  function stamp() {
+    return (mapId ? String(mapId).slice(0,8) : 'map')+'-'+new Date().toISOString().replace(/[:.]/g,'-');
+  }
   function onPrecise(data) {
     if (!data || typeof data !== 'object') return;
     latestPrecise = data;
+    pushSample('p', data);
     const keys = data.keys || {};
     // A reconnect or a new play may reset the per-key counters. Use the first
     // packet as a baseline so it cannot create phantom presses.
@@ -155,6 +196,7 @@
   function consume(data) {
     if (!data || data.error) return;
     latestMain = data;
+    pushSample('m', data);
     const id = data.beatmap?.checksum || data.beatmap?.id || 'unknown';
     if (id !== mapId) {
       loadBeatmap(data);
@@ -233,7 +275,9 @@
     }
     setTimeout(()=>$('copy').textContent='Copy events',1200);
   });
-  $('clear').addEventListener('click',()=>{events.length=0;render();});
+  $('clear').addEventListener('click',()=>{events.length=0;samples.length=0;$('scount').textContent='0 samples';$('dlstream').disabled=true;render();});
+  $('dlstream').addEventListener('click',()=>download('stream-'+stamp()+'.csv', streamCsv(), 'text/csv'));
+  $('dlevents').addEventListener('click',()=>download('events-'+stamp()+'.json', exportText(), 'application/json'));
   wsPrecise=connect('/websocket/v2/precise',onPrecise,(v)=>preciseRetry=v);
   wsMain=connect('/websocket/v2',consume,(v)=>mainRetry=v);
   window.addEventListener('beforeunload',()=>{

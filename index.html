@@ -14,7 +14,9 @@
       <button id="copy" class="primary" disabled>Copy events</button>
       <button id="clear" class="secondary">Clear</button>
       <label class="toggle"><input id="autoscroll" type="checkbox" checked> Auto-scroll</label>
-      <span id="count">0 events</span>
+      <button id="dlevents" class="secondary">Download events</button>
+      <button id="dlstream" class="secondary" disabled>Download stream (CSV)</button>
+      <span id="count">0 events</span> · <span id="scount">0 samples</span>
     </section>
     <section class="table-wrap">
       <table><thead><tr><th>#</th><th>Offset</th><th>Object</th><th>Time</th><th>Event</th></tr></thead><tbody id="events"><tr class="empty"><td colspan="5">Start a map to collect events</td></tr></tbody></table>
