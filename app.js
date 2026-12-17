@@ -7,7 +7,7 @@
   const keyCounts = { k1: 0, k2: 0, m1: 0, m2: 0 };
   const keyStates = { k1: false, k2: false, m1: false, m2: false };
   let beatmapObjects = [];
-  let mapId = null, lastJudged = 0, latestPrecise = null, hitErrorCursor = 0, preciseNeedsBaseline = true;
+  let mapId = null, lastJudged = 0, latestPrecise = null, latestMain = null, lastCombo = null, hitErrorCursor = 0, preciseNeedsBaseline = true;
   let wsMain = null, wsPrecise = null;
   let mainRetry = null, preciseRetry = null;
   const host = new URLSearchParams(location.search).get('tosu') || location.host || '127.0.0.1:24050';
@@ -55,6 +55,8 @@
     if (id === mapId) return;
     mapId = id;
     events.length = 0; lastJudged = 0;
+    latestMain = data;
+    lastCombo = Number.isFinite(Number(data.play?.combo?.current)) ? Number(data.play.combo.current) : null;
     for (const k of Object.keys(counters)) counters[k] = 0;
     // Counters can reset between plays/maps. Baseline the current precise values at map start.
     preciseNeedsBaseline = true;
@@ -89,13 +91,22 @@
     return beatmapObjects[idx];
   }
   function addEvent(type, data, offset=null, extra={}) {
-    const liveTime = Number(data?.beatmap?.time?.live ?? data?.currentTime);
+    // Precise packets do not carry the full beatmap/play context. Enrich them
+    // with the latest snapshot from the main v2 websocket.
+    const source = data?.beatmap?.time?.live != null ? data : (latestMain || data);
+    const liveTimeValue = source?.beatmap?.time?.live ?? source?.currentTime ?? data?.currentTime;
+    const liveTime = Number(liveTimeValue);
     const targetTime = Number.isFinite(offset) && Number.isFinite(liveTime) ? liveTime-offset : liveTime;
     const obj = nearestObject(targetTime);
+    const combo = Number(source?.play?.combo?.current);
+    const comboNow = Number.isFinite(combo) ? combo : lastCombo;
+    const comboBefore = Object.prototype.hasOwnProperty.call(extra, 'comboBefore') ? extra.comboBefore : comboNow;
+    const comboAfter = Object.prototype.hasOwnProperty.call(extra, 'comboAfter') ? extra.comboAfter : comboNow;
     events.push({
       n: events.length+1, type, offset: Number.isFinite(offset)?offset:null,
       object: obj?.index ?? null, objectTime: obj?.time ?? null,
       time: Number.isFinite(liveTime)?liveTime:null, x:obj?.x??null,y:obj?.y??null,
+      comboBefore, comboAfter,
       ...extra
     });
     render();
@@ -130,10 +141,12 @@
       }
       const delta = Math.max(0, count - keyCounts[key]);
       for (let i=0; i<delta; i++) {
-        addEvent('keyPress', data, null, { key, keyCount: keyCounts[key]+i+1, isPressed: pressed });
+        const keyName = latestMain?.settings?.keybinds?.osu?.[key] ?? null;
+        addEvent('keyPress', data, null, { key, keyName, keyCount: keyCounts[key]+i+1, isPressed: true });
       }
       if (delta === 0 && pressed && !keyStates[key] && !Number.isFinite(Number(state.count))) {
-        addEvent('keyPress', data, null, { key, keyCount: null, isPressed: true });
+        const keyName = latestMain?.settings?.keybinds?.osu?.[key] ?? null;
+        addEvent('keyPress', data, null, { key, keyName, keyCount: null, isPressed: true });
       }
       keyCounts[key] = count;
       keyStates[key] = pressed;
@@ -141,6 +154,7 @@
   }
   function consume(data) {
     if (!data || data.error) return;
+    latestMain = data;
     const id = data.beatmap?.checksum || data.beatmap?.id || 'unknown';
     if (id !== mapId) {
       loadBeatmap(data);
@@ -149,6 +163,7 @@
       counters['50'] = Number(initial['50']||0);
       counters.miss = Number(initial['0']||0);
       counters.sliderBreaks = Number(initial.sliderBreaks||0);
+      lastCombo = Number.isFinite(Number(data.play?.combo?.current)) ? Number(data.play.combo.current) : null;
       return;
     }
     const hits = data.play?.hits || {};
@@ -158,6 +173,7 @@
     // Re-baseline instead of interpreting the new play as negative/no progress.
     if (Object.keys(now).some(key => now[key] < counters[key])) {
       for (const key of Object.keys(now)) counters[key] = now[key];
+      lastCombo = Number.isFinite(Number(data.play?.combo?.current)) ? Number(data.play.combo.current) : null;
       hitErrorCursor = Array.isArray(data.play?.hitErrorArray) ? data.play.hitErrorArray.length : 0;
       return;
     }
@@ -168,6 +184,8 @@
     const newErrors = hitErrors.slice(hitErrorCursor);
     hitErrorCursor = hitErrors.length;
     let errorIndex = 0;
+    const comboAfter = Number.isFinite(Number(data.play?.combo?.current)) ? Number(data.play.combo.current) : lastCombo;
+    let comboCursor = lastCombo;
     for (const [type,key] of [['100','100'],['50','50'],['miss','miss'],['sliderBreak','sliderBreaks']]) {
       const delta = Math.max(0, now[key]-counters[key]);
       for (let i=0; i<delta; i++) {
@@ -176,11 +194,14 @@
           const candidate = Number(newErrors[errorIndex++]);
           if (Number.isFinite(candidate)) offset = candidate;
         }
-        addEvent(type, data, offset);
+        const eventComboAfter = (delta === 1 && comboAfter !== null) ? comboAfter : comboCursor;
+        addEvent(type, data, offset, { comboBefore: comboCursor, comboAfter: eventComboAfter });
+        comboCursor = eventComboAfter;
         lastJudged++;
       }
       counters[key] = now[key];
     }
+    lastCombo = comboAfter;
   }
   function render() {
     $('count').textContent = events.length+' events';
@@ -192,14 +213,14 @@
     eventsEl.innerHTML=events.map(e=>{
       const offset=e.offset===null?'—':(e.offset>0?'+':'')+e.offset.toFixed(1)+' ms';
       const time=e.time===null?'—':e.time.toFixed(0)+' ms';
-      const label=e.type==='keyPress'?'key: '+e.key:e.type;
+      const label=e.type==='keyPress'?'key: '+(e.keyName||e.key):e.type;
       return '<tr><td>'+e.n+'</td><td class="offset">'+offset+'</td><td>'+(e.object??'—')+'</td><td>'+time+'</td><td class="event e-'+e.type+'">'+label+'</td></tr>';
     }).join('');
     if ($('autoscroll').checked) eventsEl.lastElementChild?.scrollIntoView({block:'nearest'});
   }
   function exportText() {
-    return JSON.stringify(events.map(({n,type,offset,object,objectTime,time,x,y,key,keyCount,isPressed})=>
-      ({n,type,offset,object,objectTime,time,x,y,...(key?{key,keyCount,isPressed}:{})})),null,2);
+    return JSON.stringify(events.map(({n,type,offset,object,objectTime,time,x,y,comboBefore,comboAfter,key,keyName,keyCount,isPressed})=>
+      ({n,type,offset,object,objectTime,time,x,y,comboBefore,comboAfter,...(key?{key,keyName,keyCount,isPressed}:{})})),null,2);
   }
   $('copy').addEventListener('click',async()=>{
     try {
