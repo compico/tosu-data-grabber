@@ -75,7 +75,6 @@
   function onPrecise(data) {
     if(!data || !Array.isArray(data.hitErrors)) return;
     latestPrecise=data;
-    lastPreciseErrors=data.hitErrors.slice();
   }
   function consume(data) {
     if(!data || data.error) return;
@@ -83,11 +82,7 @@
     const hits=data.play?.hits||{};
     const now={ '100':Number(hits['100']||0), '50':Number(hits['50']||0), miss:Number(hits['0']||0), sliderBreaks:Number(hits.sliderBreaks||0) };
     const types=['100','50','miss','sliderBreak'];
-    const currentErrors=latestPrecise?.hitErrors||[];
-    let errors=currentErrors.slice(Math.min(consumedErrorCount,currentErrors.length));
-    // The precise endpoint is sampled independently. If it has not advanced,
-    // offsets are left null rather than guessed from the frame time.
-    let errorCursor=0;
+    // Offsets are queued from the precise websocket as its hitErrors array advances.
     for(const type of types){
       const key=type==='sliderBreak'?'sliderBreaks':type;
       const delta=Math.max(0,now[key]-counters[key]);
@@ -98,7 +93,6 @@
       }
       counters[key]=now[key];
     }
-    consumedErrorCount=currentErrors.length;
   }
   function render() {
     $('count').textContent=events.length+' events';
