@@ -66,7 +66,8 @@
   }
   function addEvent(type, data, offset, objectIndex) {
     const liveTime=Number(data.beatmap?.time?.live ?? data.currentTime);
-    const obj=beatmapObjects[objectIndex] || nearestObject(liveTime);
+    const targetTime=Number.isFinite(offset)&&Number.isFinite(liveTime)?liveTime-offset:liveTime;
+    const obj=nearestObject(targetTime) || beatmapObjects[objectIndex];
     const event={n:events.length+1, type, offset:Number.isFinite(offset)?offset:null,
       object:obj?.index ?? (objectIndex+1 || null), objectTime:obj?.time ?? null,
       time:Number.isFinite(liveTime)?liveTime:null, x:obj?.x??null,y:obj?.y??null};
