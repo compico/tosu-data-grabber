@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>tosu event grabber</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main id="app">
+    <header><div><h1>Event grabber</h1><p id="connection">Connecting to tosu…</p></div><span id="state" class="pill">WAITING</span></header>
+    <section class="map"><strong id="map-title">No beatmap</strong><span id="map-meta">Waiting for gameplay</span></section>
+    <section class="toolbar">
+      <button id="copy" class="primary" disabled>Copy events</button>
+      <button id="clear" class="secondary">Clear</button>
+      <label class="toggle"><input id="autoscroll" type="checkbox" checked> Auto-scroll</label>
+      <span id="count">0 events</span>
+    </section>
+    <section class="table-wrap">
+      <table><thead><tr><th>#</th><th>Offset</th><th>Object</th><th>Time</th><th>Event</th></tr></thead><tbody id="events"><tr class="empty"><td colspan="5">Start a map to collect events</td></tr></tbody></table>
+    </section>
+    <footer id="hint">Listening to /websocket/v2 and /websocket/v2/precise</footer>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
