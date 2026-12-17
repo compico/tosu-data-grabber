@@ -154,6 +154,13 @@
     const hits = data.play?.hits || {};
     const now = { '100':Number(hits['100']||0), '50':Number(hits['50']||0),
       miss:Number(hits['0']||0), sliderBreaks:Number(hits.sliderBreaks||0) };
+    // A retry can restart hit counters without changing the beatmap checksum.
+    // Re-baseline instead of interpreting the new play as negative/no progress.
+    if (Object.keys(now).some(key => now[key] < counters[key])) {
+      for (const key of Object.keys(now)) counters[key] = now[key];
+      hitErrorCursor = Array.isArray(data.play?.hitErrorArray) ? data.play.hitErrorArray.length : 0;
+      return;
+    }
     // Judgement offsets belong to the main v2 stream: play.hitErrorArray.
     // Consume only entries appended since the previous websocket packet.
     const hitErrors = Array.isArray(data.play?.hitErrorArray) ? data.play.hitErrorArray : [];
