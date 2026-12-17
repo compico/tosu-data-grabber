@@ -78,7 +78,15 @@
   }
   function consume(data) {
     if(!data || data.error) return;
-    if(Number(data.beatmap?.id)!==mapId) loadBeatmap(data);
+    if(Number(data.beatmap?.id)!==mapId) {
+      loadBeatmap(data);
+      const initial=data.play?.hits||{};
+      counters['100']=Number(initial['100']||0);
+      counters['50']=Number(initial['50']||0);
+      counters.miss=Number(initial['0']||0);
+      counters.sliderBreaks=Number(initial.sliderBreaks||0);
+      return;
+    }
     const hits=data.play?.hits||{};
     const now={ '100':Number(hits['100']||0), '50':Number(hits['50']||0), miss:Number(hits['0']||0), sliderBreaks:Number(hits.sliderBreaks||0) };
     const types=['100','50','miss','sliderBreak'];
