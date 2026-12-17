@@ -54,9 +54,13 @@
     const id = data.beatmap?.checksum || data.beatmap?.id || 'unknown';
     if (id === mapId) return;
     mapId = id;
-    events.length = 0; lastJudged = 0; latestPrecise = null;
+    events.length = 0; lastJudged = 0;
     for (const k of Object.keys(counters)) counters[k] = 0;
-    for (const k of Object.keys(keyCounts)) { keyCounts[k] = 0; keyStates[k] = false; }
+    // Precise key counters are cumulative; baseline them at map start so old/menu presses aren't imported.
+    for (const k of Object.keys(keyCounts)) {
+      keyCounts[k] = Number(latestPrecise?.keys?.[k]?.count || 0);
+      keyStates[k] = Boolean(latestPrecise?.keys?.[k]?.isPressed);
+    }
     beatmapObjects = [];
     render();
     $('map-title').textContent = [data.beatmap?.artist,data.beatmap?.title].filter(Boolean).join(' — ') || 'Unknown beatmap';
