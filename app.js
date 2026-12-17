@@ -4,9 +4,12 @@
   const eventsEl = $('events');
   const events = [];
   const counters = { '100': 0, '50': 0, miss: 0, sliderBreaks: 0 };
+  const keyCounts = { k1: 0, k2: 0, m1: 0, m2: 0 };
+  const keyStates = { k1: false, k2: false, m1: false, m2: false };
   let beatmapObjects = [];
-  let mapId = null, lastJudged = 0, consumedErrorCount = 0, latestPrecise = null;
-  let wsMain = null, wsPrecise = null, retry = null;
+  let mapId = null, lastJudged = 0, latestPrecise = null;
+  let wsMain = null, wsPrecise = null;
+  let mainRetry = null, preciseRetry = null;
   const host = new URLSearchParams(location.search).get('tosu') || location.host || '127.0.0.1:24050';
   const base = /^https?:/.test(host) ? new URL(host).host : host;
   const wsProtocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -18,11 +21,23 @@
     $('state').textContent = live ? 'LIVE' : 'WAITING';
     $('state').classList.toggle('live', live);
   }
-  function connect(path, onData) {
+  function connect(path, onData, retrySetter) {
     const ws = new WebSocket(socketUrl(path));
-    ws.onopen = () => { if(path.endsWith('/v2')) status('Connected to tosu', true); };
-    ws.onmessage = (message) => { try { onData(JSON.parse(message.data)); } catch (_) {} };
-    ws.onclose = () => { status('Disconnected — reconnecting…'); clearTimeout(retry); retry=setTimeout(() => connect(path,onData),1200); };
+    ws.onopen = () => {
+      if (path === '/websocket/v2') status('Connected to tosu', true);
+      else $('hint').textContent = 'Connected to precise stream — tracking key presses';
+    };
+    ws.onmessage = (message) => {
+      try { onData(JSON.parse(message.data)); }
+      catch (error) { console.error('tosu event grabber:', error); }
+    };
+    ws.onclose = () => {
+      status('Disconnected — reconnecting…');
+      retrySetter(setTimeout(() => {
+        if (path === '/websocket/v2') wsMain = connect(path, onData, (v) => mainRetry = v);
+        else wsPrecise = connect(path, onData, (v) => preciseRetry = v);
+      }, 1200));
+    };
     ws.onerror = () => ws.close();
     return ws;
   }
@@ -30,99 +45,142 @@
     const section = text.split('[HitObjects]')[1];
     if (!section) return [];
     return section.split(/\r?\n/).filter(line => /^\s*\d+\s*,/.test(line)).map((line,i) => {
-      const p=line.split(',');
-      const type=Number(p[3]||0);
+      const p=line.split(','), type=Number(p[3]||0);
       return { index:i+1, x:Number(p[0]), y:Number(p[1]), time:Number(p[2]), type:
         (type&8)?'spinner':(type&2)?'slider':'circle' };
     });
   }
   async function loadBeatmap(data) {
-    const id=Number(data.beatmap?.id)||0;
-    if(id===mapId) return;
-    mapId=id; events.length=0; lastJudged=0;
-    for(const k of Object.keys(counters)) counters[k]=0;
-    consumedErrorCount=0; latestPrecise=null; beatmapObjects=[];
+    const id = data.beatmap?.checksum || data.beatmap?.id || 'unknown';
+    if (id === mapId) return;
+    mapId = id;
+    events.length = 0; lastJudged = 0; latestPrecise = null;
+    for (const k of Object.keys(counters)) counters[k] = 0;
+    for (const k of Object.keys(keyCounts)) { keyCounts[k] = 0; keyStates[k] = false; }
+    beatmapObjects = [];
     render();
-    const title=[data.beatmap?.artist,data.beatmap?.title].filter(Boolean).join(' — ') || 'Unknown beatmap';
-    $('map-title').textContent=title;
-    $('map-meta').textContent=(data.beatmap?.mapper||'')+' · '+(data.beatmap?.version||'')+' · '+id;
-    const path=data.directPath?.beatmapFile;
-    if(path) {
+    $('map-title').textContent = [data.beatmap?.artist,data.beatmap?.title].filter(Boolean).join(' — ') || 'Unknown beatmap';
+    $('map-meta').textContent = (data.beatmap?.mapper||'')+' · '+(data.beatmap?.version||'')+' · '+id;
+    const path = data.directPath?.beatmapFile;
+    if (path) {
       try {
-        const url=apiBase+'/files/beatmap/'+path.split(/[\\/]/).map(encodeURIComponent).join('/');
-        const response=await fetch(url);
-        if(response.ok) beatmapObjects=parseBeatmap(await response.text());
+        const url = apiBase+'/files/beatmap/'+path.split(/[\\/]/).map(encodeURIComponent).join('/');
+        const response = await fetch(url);
+        if (response.ok) beatmapObjects = parseBeatmap(await response.text());
         $('map-meta').textContent += ' · '+beatmapObjects.length+' objects loaded';
-      } catch (_) { $('map-meta').textContent += ' · object list unavailable'; }
+      } catch (error) {
+        console.warn('Could not load beatmap objects:', error);
+        $('map-meta').textContent += ' · object list unavailable';
+      }
     }
   }
   function nearestObject(time) {
-    if(!beatmapObjects.length || !Number.isFinite(time)) return null;
+    if (!beatmapObjects.length || !Number.isFinite(time)) return null;
     let lo=0,hi=beatmapObjects.length;
     while(lo<hi){const mid=(lo+hi)>>1;if(beatmapObjects[mid].time<time)lo=mid+1;else hi=mid;}
     const idx=Math.min(lo,beatmapObjects.length-1);
     if(idx>0 && Math.abs(beatmapObjects[idx-1].time-time)<=Math.abs(beatmapObjects[idx].time-time)) return beatmapObjects[idx-1];
     return beatmapObjects[idx];
   }
-  function addEvent(type, data, offset, objectIndex) {
-    const liveTime=Number(data.beatmap?.time?.live ?? data.currentTime);
-    const targetTime=Number.isFinite(offset)&&Number.isFinite(liveTime)?liveTime-offset:liveTime;
-    const obj=nearestObject(targetTime) || beatmapObjects[objectIndex];
-    const event={n:events.length+1, type, offset:Number.isFinite(offset)?offset:null,
-      object:obj?.index ?? (objectIndex+1 || null), objectTime:obj?.time ?? null,
-      time:Number.isFinite(liveTime)?liveTime:null, x:obj?.x??null,y:obj?.y??null};
-    events.push(event); render();
+  function addEvent(type, data, offset=null, extra={}) {
+    const liveTime = Number(data?.beatmap?.time?.live ?? data?.currentTime);
+    const targetTime = Number.isFinite(offset) && Number.isFinite(liveTime) ? liveTime-offset : liveTime;
+    const obj = nearestObject(targetTime);
+    events.push({
+      n: events.length+1, type, offset: Number.isFinite(offset)?offset:null,
+      object: obj?.index ?? null, objectTime: obj?.time ?? null,
+      time: Number.isFinite(liveTime)?liveTime:null, x:obj?.x??null,y:obj?.y??null,
+      ...extra
+    });
+    render();
   }
   function onPrecise(data) {
-    if(!data || !Array.isArray(data.hitErrors)) return;
-    latestPrecise=data;
+    if (!data || typeof data !== 'object') return;
+    latestPrecise = data;
+    const keys = data.keys || {};
+    for (const key of ['k1','k2','m1','m2']) {
+      const state = keys[key];
+      if (!state) continue;
+      const count = Number(state.count ?? keyCounts[key]);
+      const pressed = Boolean(state.isPressed);
+      const delta = Math.max(0, count - keyCounts[key]);
+      // count increments for every press, even if a short tap occurs between precise frames.
+      for (let i=0; i<delta; i++) {
+        addEvent('keyPress', data, null, { key, keyCount: keyCounts[key]+i+1, isPressed: pressed });
+      }
+      // Fallback for implementations that expose isPressed but not a useful count.
+      if (delta === 0 && pressed && !keyStates[key] && !Number.isFinite(Number(state.count))) {
+        addEvent('keyPress', data, null, { key, keyCount: null, isPressed: true });
+      }
+      keyCounts[key] = Math.max(keyCounts[key], count);
+      keyStates[key] = pressed;
+    }
   }
   function consume(data) {
-    if(!data || data.error) return;
-    if(Number(data.beatmap?.id)!==mapId) {
+    if (!data || data.error) return;
+    const id = data.beatmap?.checksum || data.beatmap?.id || 'unknown';
+    if (id !== mapId) {
       loadBeatmap(data);
-      const initial=data.play?.hits||{};
-      counters['100']=Number(initial['100']||0);
-      counters['50']=Number(initial['50']||0);
-      counters.miss=Number(initial['0']||0);
-      counters.sliderBreaks=Number(initial.sliderBreaks||0);
+      const initial = data.play?.hits || {};
+      counters['100'] = Number(initial['100']||0);
+      counters['50'] = Number(initial['50']||0);
+      counters.miss = Number(initial['0']||0);
+      counters.sliderBreaks = Number(initial.sliderBreaks||0);
       return;
     }
-    const hits=data.play?.hits||{};
-    const now={ '100':Number(hits['100']||0), '50':Number(hits['50']||0), miss:Number(hits['0']||0), sliderBreaks:Number(hits.sliderBreaks||0) };
-    const types=['100','50','miss','sliderBreak'];
-    // Offsets are queued from the precise websocket as its hitErrors array advances.
-    for(const type of types){
-      const key=type==='sliderBreak'?'sliderBreaks':type;
-      const delta=Math.max(0,now[key]-counters[key]);
-      for(let i=0;i<delta;i++){
-        const offset=errorCursor<errors.length?Number(errors[errorCursor++]):null;
-        const objIdx=lastJudged++;
-        addEvent(type,data,offset,objIdx);
+    const hits = data.play?.hits || {};
+    const now = { '100':Number(hits['100']||0), '50':Number(hits['50']||0),
+      miss:Number(hits['0']||0), sliderBreaks:Number(hits.sliderBreaks||0) };
+    for (const [type,key] of [['100','100'],['50','50'],['miss','miss'],['sliderBreak','sliderBreaks']]) {
+      const delta = Math.max(0, now[key]-counters[key]);
+      for (let i=0; i<delta; i++) {
+        let offset = null;
+        const errors = latestPrecise?.hitErrors;
+        if (type !== 'sliderBreak' && Array.isArray(errors) && errors.length) {
+          const candidate = Number(errors[errors.length-1]);
+          if (Number.isFinite(candidate)) offset = candidate;
+        }
+        addEvent(type, data, offset);
+        lastJudged++;
       }
-      counters[key]=now[key];
+      counters[key] = now[key];
     }
   }
   function render() {
-    $('count').textContent=events.length+' events';
-    $('copy').disabled=!events.length;
-    if(!events.length){eventsEl.innerHTML='<tr class="empty"><td colspan="5">Start a map to collect events</td></tr>';return;}
+    $('count').textContent = events.length+' events';
+    $('copy').disabled = !events.length;
+    if (!events.length) {
+      eventsEl.innerHTML='<tr class="empty"><td colspan="5">Start a map to collect events</td></tr>';
+      return;
+    }
     eventsEl.innerHTML=events.map(e=>{
       const offset=e.offset===null?'—':(e.offset>0?'+':'')+e.offset.toFixed(1)+' ms';
       const time=e.time===null?'—':e.time.toFixed(0)+' ms';
-      return '<tr><td>'+e.n+'</td><td class="offset">'+offset+'</td><td>'+(e.object??'—')+'</td><td>'+time+'</td><td class="event e-'+e.type+'">'+e.type+'</td></tr>';
+      const label=e.type==='keyPress'?'key: '+e.key:e.type;
+      return '<tr><td>'+e.n+'</td><td class="offset">'+offset+'</td><td>'+(e.object??'—')+'</td><td>'+time+'</td><td class="event e-'+e.type+'">'+label+'</td></tr>';
     }).join('');
-    if($('autoscroll').checked) $('events').lastElementChild?.scrollIntoView({block:'nearest'});
+    if ($('autoscroll').checked) eventsEl.lastElementChild?.scrollIntoView({block:'nearest'});
   }
   function exportText() {
-    return JSON.stringify(events.map(({n,type,offset,object,objectTime,time,x,y})=>({n,type,offset,object,objectTime,time,x,y})),null,2);
+    return JSON.stringify(events.map(({n,type,offset,object,objectTime,time,x,y,key,keyCount,isPressed})=>
+      ({n,type,offset,object,objectTime,time,x,y,...(key?{key,keyCount,isPressed}:{})})),null,2);
   }
   $('copy').addEventListener('click',async()=>{
-    try { await navigator.clipboard.writeText(exportText()); $('copy').textContent='Copied!'; setTimeout(()=>$('copy').textContent='Copy events',1200); }
-    catch (_) { const area=document.createElement('textarea');area.value=exportText();document.body.append(area);area.select();document.execCommand('copy');area.remove();$('copy').textContent='Copied!';setTimeout(()=>$('copy').textContent='Copy events',1200); }
+    try {
+      await navigator.clipboard.writeText(exportText());
+      $('copy').textContent='Copied!';
+    } catch (_) {
+      const area=document.createElement('textarea'); area.value=exportText();
+      document.body.append(area); area.select(); document.execCommand('copy'); area.remove();
+      $('copy').textContent='Copied!';
+    }
+    setTimeout(()=>$('copy').textContent='Copy events',1200);
   });
   $('clear').addEventListener('click',()=>{events.length=0;render();});
-  wsPrecise=connect('/websocket/v2/precise',onPrecise);
-  wsMain=connect('/websocket/v2',consume);
-  window.addEventListener('beforeunload',()=>{wsMain?.close();wsPrecise?.close();});
+  wsPrecise=connect('/websocket/v2/precise',onPrecise,(v)=>preciseRetry=v);
+  wsMain=connect('/websocket/v2',consume,(v)=>mainRetry=v);
+  window.addEventListener('beforeunload',()=>{
+    clearTimeout(mainRetry); clearTimeout(preciseRetry);
+    wsMain?.close(); wsPrecise?.close();
+  });
 })();
