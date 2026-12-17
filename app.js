@@ -5,7 +5,7 @@
   const events = [];
   const counters = { '100': 0, '50': 0, miss: 0, sliderBreaks: 0 };
   let beatmapObjects = [];
-  let mapId = null, lastJudged = 0, lastPreciseErrors = [], latestPrecise = null;
+  let mapId = null, lastJudged = 0, consumedErrorCount = 0, latestPrecise = null;
   let wsMain = null, wsPrecise = null, retry = null;
   const host = new URLSearchParams(location.search).get('tosu') || location.host || '127.0.0.1:24050';
   const base = /^https?:/.test(host) ? new URL(host).host : host;
@@ -41,7 +41,7 @@
     if(id===mapId) return;
     mapId=id; events.length=0; lastJudged=0;
     for(const k of Object.keys(counters)) counters[k]=0;
-    lastPreciseErrors=[]; latestPrecise=null; beatmapObjects=[];
+    consumedErrorCount=0; latestPrecise=null; beatmapObjects=[];
     render();
     const title=[data.beatmap?.artist,data.beatmap?.title].filter(Boolean).join(' — ') || 'Unknown beatmap';
     $('map-title').textContent=title;
@@ -84,7 +84,7 @@
     const now={ '100':Number(hits['100']||0), '50':Number(hits['50']||0), miss:Number(hits['0']||0), sliderBreaks:Number(hits.sliderBreaks||0) };
     const types=['100','50','miss','sliderBreak'];
     const currentErrors=latestPrecise?.hitErrors||[];
-    let errors=currentErrors.slice(Math.max(0,lastPreciseErrors.length));
+    let errors=currentErrors.slice(Math.min(consumedErrorCount,currentErrors.length));
     // The precise endpoint is sampled independently. If it has not advanced,
     // offsets are left null rather than guessed from the frame time.
     let errorCursor=0;
@@ -98,7 +98,7 @@
       }
       counters[key]=now[key];
     }
-    if(Array.isArray(currentErrors)) lastPreciseErrors=currentErrors.slice();
+    consumedErrorCount=currentErrors.length;
   }
   function render() {
     $('count').textContent=events.length+' events';
