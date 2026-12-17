@@ -7,7 +7,7 @@
   const keyCounts = { k1: 0, k2: 0, m1: 0, m2: 0 };
   const keyStates = { k1: false, k2: false, m1: false, m2: false };
   let beatmapObjects = [];
-  let mapId = null, lastJudged = 0, latestPrecise = null;
+  let mapId = null, lastJudged = 0, latestPrecise = null, hitErrorCursor = 0, preciseNeedsBaseline = true;
   let wsMain = null, wsPrecise = null;
   let mainRetry = null, preciseRetry = null;
   const host = new URLSearchParams(location.search).get('tosu') || location.host || '127.0.0.1:24050';
@@ -56,7 +56,9 @@
     mapId = id;
     events.length = 0; lastJudged = 0;
     for (const k of Object.keys(counters)) counters[k] = 0;
-    // Precise key counters are cumulative; baseline them at map start so old/menu presses aren't imported.
+    // Counters can reset between plays/maps. Baseline the current precise values at map start.
+    preciseNeedsBaseline = true;
+    hitErrorCursor = Array.isArray(data.play?.hitErrorArray) ? data.play.hitErrorArray.length : 0;
     for (const k of Object.keys(keyCounts)) {
       keyCounts[k] = Number(latestPrecise?.keys?.[k]?.count || 0);
       keyStates[k] = Boolean(latestPrecise?.keys?.[k]?.isPressed);
@@ -102,21 +104,38 @@
     if (!data || typeof data !== 'object') return;
     latestPrecise = data;
     const keys = data.keys || {};
+    // A reconnect or a new play may reset the per-key counters. Use the first
+    // packet as a baseline so it cannot create phantom presses.
+    if (preciseNeedsBaseline) {
+      for (const key of ['k1','k2','m1','m2']) {
+        const state = keys[key];
+        if (!state) continue;
+        keyCounts[key] = Number(state.count || 0);
+        keyStates[key] = Boolean(state.isPressed);
+      }
+      preciseNeedsBaseline = false;
+      return;
+    }
     for (const key of ['k1','k2','m1','m2']) {
       const state = keys[key];
       if (!state) continue;
       const count = Number(state.count ?? keyCounts[key]);
       const pressed = Boolean(state.isPressed);
+      // The counter can restart at zero after a play/retry. Re-baseline it
+      // instead of keeping the old maximum (which would block all future input).
+      if (count < keyCounts[key]) {
+        keyCounts[key] = count;
+        keyStates[key] = pressed;
+        continue;
+      }
       const delta = Math.max(0, count - keyCounts[key]);
-      // count increments for every press, even if a short tap occurs between precise frames.
       for (let i=0; i<delta; i++) {
         addEvent('keyPress', data, null, { key, keyCount: keyCounts[key]+i+1, isPressed: pressed });
       }
-      // Fallback for implementations that expose isPressed but not a useful count.
       if (delta === 0 && pressed && !keyStates[key] && !Number.isFinite(Number(state.count))) {
         addEvent('keyPress', data, null, { key, keyCount: null, isPressed: true });
       }
-      keyCounts[key] = Math.max(keyCounts[key], count);
+      keyCounts[key] = count;
       keyStates[key] = pressed;
     }
   }
@@ -135,13 +154,19 @@
     const hits = data.play?.hits || {};
     const now = { '100':Number(hits['100']||0), '50':Number(hits['50']||0),
       miss:Number(hits['0']||0), sliderBreaks:Number(hits.sliderBreaks||0) };
+    // Judgement offsets belong to the main v2 stream: play.hitErrorArray.
+    // Consume only entries appended since the previous websocket packet.
+    const hitErrors = Array.isArray(data.play?.hitErrorArray) ? data.play.hitErrorArray : [];
+    if (hitErrors.length < hitErrorCursor) hitErrorCursor = 0;
+    const newErrors = hitErrors.slice(hitErrorCursor);
+    hitErrorCursor = hitErrors.length;
+    let errorIndex = 0;
     for (const [type,key] of [['100','100'],['50','50'],['miss','miss'],['sliderBreak','sliderBreaks']]) {
       const delta = Math.max(0, now[key]-counters[key]);
       for (let i=0; i<delta; i++) {
         let offset = null;
-        const errors = latestPrecise?.hitErrors;
-        if (type !== 'sliderBreak' && Array.isArray(errors) && errors.length) {
-          const candidate = Number(errors[errors.length-1]);
+        if (type !== 'sliderBreak' && errorIndex < newErrors.length) {
+          const candidate = Number(newErrors[errorIndex++]);
           if (Number.isFinite(candidate)) offset = candidate;
         }
         addEvent(type, data, offset);
